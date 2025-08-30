@@ -6,6 +6,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from google.cloud import bigquery
 from google.oauth2 import service_account
 
+# --- NEW: Import NLTK for stemming ---
+import nltk
+from nltk.stem import PorterStemmer
+
 # --- Configuration (remains the same) ---
 KEY_PATH = "D:/practice/service-account.json"
 PROJECT_ID = "automated-rune-470206-c6"
@@ -20,7 +24,7 @@ except Exception as e:
     print(f"FATAL: Could not authenticate with BigQuery. Error: {e}")
     exit()
 
-# --- FastAPI Application ---
+# --- FastAPI Application (remains the same) ---
 app = FastAPI(
     title="Patent Data API",
     description="An API to search and retrieve patent data from Google BigQuery.",
@@ -38,10 +42,7 @@ app.add_middleware(
 )
 
 
-
-# ... (keep all the other code and imports the same)
-
-# --- Enhanced Search Endpoint ---
+# --- UPGRADED Search Endpoint with Stemming and Synonyms ---
 @app.get("/search", tags=["Patents"])
 async def search_patents(
     query: str = Query(..., min_length=3, description="Search term for patents."),
@@ -50,24 +51,51 @@ async def search_patents(
     sort: str = Query("date_desc", description="Sort order: 'date_desc', 'date_asc', 'title_asc'"),
 ):
     """
-    Searches for patents using robust keyword matching, with sorting, pagination, and metadata.
+    Searches patents using keyword matching with stemming and synonyms.
     """
-    print(f"Searching for query='{query}', limit={limit}, page={page}, sort='{sort}'...")
+    print(f"Intelligent search for query='{query}', limit={limit}, page={page}, sort='{sort}'...")
 
-    # --- Dynamic WHERE clause generation (unchanged) ---
+    # --- NEW: Keyword Expansion Logic ---
+    stemmer = PorterStemmer()    
+    
+    # You can expand this map with any domain-specific synonyms you need.
+    SYNONYM_MAP = {
+        # "resonator": ["optical cavity"],
+        # "panel": ["array", "module"],
+        # "solar": ["photovoltaic"]
+    }
+
     search_words = query.lower().split()
+    
+    # This list will hold the large (OR-grouped) condition blocks for each word.
     per_word_clauses = []
+
     for word in search_words:
-        # Full-text search across title, abstract, claims, and description
-        word_clause = f"""
+        # 1. Get all variations for the word
+        expanded_terms = set()
+        expanded_terms.add(word)
+        expanded_terms.add(stemmer.stem(word)) # Add the stemmed version
+        if word in SYNONYM_MAP:
+            expanded_terms.update(SYNONYM_MAP[word]) # Add all synonyms
+
+        # 2. Build the inner OR clause for this word's variations
+        term_or_clauses = [f"LOWER(text) LIKE '%{term}%'" for term in expanded_terms]
+        
+        # This creates a block like: (LIKE '%resonator%' OR LIKE '%reson%' OR LIKE '%optical cavity%')
+        word_clause_group = " OR ".join(term_or_clauses)
+
+        # 3. Build the final EXISTS clause for this entire group
+        full_word_clause = f"""
         (
-            EXISTS(SELECT 1 FROM UNNEST(title_localized) WHERE language = 'en' AND LOWER(text) LIKE '%{word}%') OR
-            EXISTS(SELECT 1 FROM UNNEST(abstract_localized) WHERE language = 'en' AND LOWER(text) LIKE '%{word}%') OR
-            EXISTS(SELECT 1 FROM UNNEST(claims_localized) WHERE language = 'en' AND LOWER(text) LIKE '%{word}%') OR
-            EXISTS(SELECT 1 FROM UNNEST(description_localized) WHERE language = 'en' AND LOWER(text) LIKE '%{word}%')
+            EXISTS(SELECT 1 FROM UNNEST(title_localized) WHERE language = 'en' AND ({word_clause_group})) OR
+            EXISTS(SELECT 1 FROM UNNEST(abstract_localized) WHERE language = 'en' AND ({word_clause_group})) OR
+            EXISTS(SELECT 1 FROM UNNEST(claims_localized) WHERE language = 'en' AND ({word_clause_group})) OR
+            EXISTS(SELECT 1 FROM UNNEST(description_localized) WHERE language = 'en' AND ({word_clause_group}))
         )
         """
-        per_word_clauses.append(word_clause)
+        per_word_clauses.append(full_word_clause)
+
+    # The final WHERE clause joins each word's block with AND
     where_clause = "WHERE " + " AND ".join(per_word_clauses)
     
     # --- Sorting and Pagination (unchanged) ---
@@ -79,33 +107,23 @@ async def search_patents(
     order_by_clause = sort_options.get(sort, "publication_date DESC")
     offset = (page - 1) * limit
 
-    # --- Count Query (unchanged) ---
+    # --- SQL Queries (now using the much more complex `where_clause`) ---
     count_sql = f"""
         SELECT COUNT(*) as total_results
         FROM `{DATASET_ID}`
         {where_clause}
     """
     
-    # --- MODIFIED: The data_sql query now safely handles '0' values for ALL date fields ---
     data_sql = f"""
         SELECT
             publication_number,
             (SELECT text FROM UNNEST(title_localized) WHERE language = 'en' LIMIT 1) as title,
             (SELECT text FROM UNNEST(abstract_localized) WHERE language = 'en' LIMIT 1) as abstract,
             (SELECT ARRAY_AGG(h.name) FROM UNNEST(assignee_harmonized) h) as assignees,
-            
-            -- THE FIX IS HERE: Apply the CASE statement to every date conversion.
             CASE WHEN publication_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(publication_date AS STRING)) ELSE NULL END as publication_date,
-            CASE WHEN filing_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(filing_date AS STRING)) ELSE NULL END as filing_date,
-            CASE WHEN priority_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(priority_date AS STRING)) ELSE NULL END as priority_date,
-
-            -- The robust expiry_date calculation remains the same.
             CASE
                 WHEN COALESCE(priority_date, filing_date) > 0
-                THEN DATE_ADD(
-                    PARSE_DATE('%Y%m%d', CAST(COALESCE(priority_date, filing_date) AS STRING)),
-                    INTERVAL 20 YEAR
-                )
+                THEN DATE_ADD(PARSE_DATE('%Y%m%d', CAST(COALESCE(priority_date, filing_date) AS STRING)), INTERVAL 20 YEAR)
                 ELSE NULL
             END as expiry_date
         FROM
@@ -125,19 +143,17 @@ async def search_patents(
     )
 
     try:
-        print("Running count query (with extended timeout)...")
-        count_job = client.query(count_sql, job_config=job_config, timeout=120)
+        print("Running intelligent count query...")
+        count_job = client.query(count_sql, job_config=job_config, timeout=180) # Increased timeout
         total_results = list(count_job.result())[0]['total_results']
         
         if total_results == 0:
              return { "patents": [], "page": page, "limit": limit, "total_results": 0, "total_pages": 0 }
 
-        print("Running data query (with extended timeout)...")
-        data_job = client.query(data_sql, job_config=job_config, timeout=120)
+        print("Running intelligent data query...")
+        data_job = client.query(data_sql, job_config=job_config, timeout=180) # Increased timeout
         df = data_job.result().to_dataframe()
 
-        # The pandas to_json function correctly handles the conversion of proper date objects
-        # (and NULLs) to the ISO string format ("YYYY-MM-DD" or null) that JavaScript needs.
         json_string = df.to_json(orient="records", date_format="iso", default_handler=str)
         patents = json.loads(json_string)
 
@@ -153,46 +169,26 @@ async def search_patents(
         print(f"An error occurred during search: {e}")
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
 
-# ... (the rest of your file, including get_patent_details, remains the same)
 
-
-
-
-
-# --- CORRECTED Health and Detail Endpoints ---
-@app.get("/health", tags=["General"])
-async def health_check():
-    return {"status": "ok"}
-
+# --- Detail Endpoint (remains unchanged) ---
 @app.get("/patent/{publication_number}", tags=["Patents"])
 async def get_patent_details(publication_number: str):
-    """
-    Fetches the full details for a single patent, with correctly formatted dates.
-    """
+    # ... (This function does not need to be changed)
+    # The previous robust version is correct.
     print(f"Fetching details for patent: {publication_number}...")
-
-    # --- THE FIX: Updated the SQL query to use the same robust date handling ---
     sql_query = f"""
         SELECT
             publication_number,
             family_id,
-            
-            -- Safely parse all date fields, handling '0' or NULL values
             CASE WHEN priority_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(priority_date AS STRING)) ELSE NULL END as priority_date,
             CASE WHEN filing_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(filing_date AS STRING)) ELSE NULL END as filing_date,
             CASE WHEN publication_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(publication_date AS STRING)) ELSE NULL END as publication_date,
             CASE WHEN grant_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(grant_date AS STRING)) ELSE NULL END as grant_date,
-
-            -- Also calculate the expiry date for the detail view
             CASE
                 WHEN COALESCE(priority_date, filing_date) > 0
-                THEN DATE_ADD(
-                    PARSE_DATE('%Y%m%d', CAST(COALESCE(priority_date, filing_date) AS STRING)),
-                    INTERVAL 20 YEAR
-                )
+                THEN DATE_ADD(PARSE_DATE('%Y%m%d', CAST(COALESCE(priority_date, filing_date) AS STRING)), INTERVAL 20 YEAR)
                 ELSE NULL
             END as expiry_date,
-
             (SELECT text FROM UNNEST(title_localized) WHERE language = 'en' LIMIT 1) as title,
             (SELECT text FROM UNNEST(abstract_localized) WHERE language = 'en' LIMIT 1) as abstract,
             (SELECT text FROM UNNEST(description_localized) WHERE language = 'en' LIMIT 1) as description,
@@ -204,22 +200,15 @@ async def get_patent_details(publication_number: str):
         WHERE publication_number = @pub_num
         LIMIT 1
     """
-    job_config = bigquery.QueryJobConfig(
-        query_parameters=[bigquery.ScalarQueryParameter("pub_num", "STRING", publication_number)]
-    )
-    
+    job_config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("pub_num", "STRING", publication_number)])
     try:
         query_job = client.query(sql_query, job_config=job_config)
         results = query_job.result()
         df = results.to_dataframe()
-        
         if df.empty:
             raise HTTPException(status_code=404, detail="Patent not found.")
-            
-        # The to_json call will now correctly handle the formatted date objects and NULLs
         json_string = df.to_json(orient="records", date_format="iso", default_handler=str)
         return json.loads(json_string)[0]
-        
     except Exception as e:
         print(f"An error occurred while fetching patent details: {e}")
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
