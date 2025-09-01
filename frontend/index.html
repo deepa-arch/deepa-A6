@@ -71,22 +71,22 @@
         <div id="no-results" class="hidden"><p>No results found.</p></div>
 
         <!-- NEW: Chatbot Panel -->
-<div id="chatbot-container">
-    <div id="chatbot-header">
-        <span>Chat with Patents</span>
-        <button id="chatbot-toggle">-</button>
-    </div>
-    <div id="chatbot-body">
-        <div id="chat-messages">
-            <!-- Chat messages will be added here -->
-            <div class="message bot">Hello! Ask me a question about the patent(s) on this page.</div>
+ <!-- CHATBOT PANEL: Add the 'hidden' class here -->
+        <div id="chatbot-container" class="hidden">
+            <div id="chatbot-header">
+                <span>Chat with Patent</span>
+                <button id="chatbot-toggle">-</button>
+            </div>
+            <div id="chatbot-body">
+                <div id="chat-messages">
+                    <div class="message bot">Hello! Ask me a question about the patent you are viewing.</div>
+                </div>
+                <div id="chat-input-container">
+                    <input type="text" id="chat-input" placeholder="Ask a question...">
+                    <button id="chat-send">Send</button>
+                </div>
+            </div>
         </div>
-        <div id="chat-input-container">
-            <input type="text" id="chat-input" placeholder="Ask a question...">
-            <button id="chat-send">Send</button>
-        </div>
-    </div>
-</div>
     </div>
 
     <script src="script.js"></script>

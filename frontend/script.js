@@ -21,12 +21,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const tableBody = document.getElementById('results-body');
     const paginationContainer = document.getElementById('pagination-container');
     const noResults = document.getElementById('no-results');
+    
 
     // Detail View
     const searchView = document.getElementById('search-view');
     const detailView = document.getElementById('detail-view');
     const backButton = document.getElementById('back-button');
     const patentDetailsContainer = document.getElementById('patent-details');
+    
 
     // Chatbot View
     const chatbotContainer = document.getElementById('chatbot-container');
@@ -134,6 +136,10 @@ document.addEventListener('DOMContentLoaded', () => {
         `;
         searchView.classList.add('hidden');
         detailView.classList.remove('hidden');
+
+        // --- CHANGE 1: SHOW THE CHATBOT ---
+        // When the detail view is shown, also show the chatbot.
+        chatbotContainer.classList.remove('hidden');
     };
 
     const updatePagination = (data) => {
@@ -273,6 +279,10 @@ document.addEventListener('DOMContentLoaded', () => {
     backButton.addEventListener('click', () => {
         detailView.classList.add('hidden');
         searchView.classList.remove('hidden');
+
+        // --- CHANGE 2: HIDE THE CHATBOT ---
+        // When returning to the search view, hide the chatbot again.
+        chatbotContainer.classList.add('hidden');
     });
 
     // Chatbot Event Listeners
