@@ -54,6 +54,35 @@ def load_synonyms(filepath: str) -> dict:
 SYNONYM_MAP = load_synonyms("synonyms.json")
 
 
+# --- NEW: Definitive Helper Function to Safely Join Arrays ---
+def safe_join_array(arr) -> str:
+    """
+    Safely joins a list or a pandas/numpy array that may be None, empty,
+    or contain None values, preventing the 'ambiguous truth value' error.
+    """
+    # Case 1: The object is None
+    if arr is None:
+        return "N/A"
+    
+    # Case 2: The object is a pandas/numpy object with a size attribute
+    if hasattr(arr, 'size') and arr.size == 0:
+        return "N/A"
+        
+    # Case 3: The object is a standard Python list
+    if isinstance(arr, list) and len(arr) == 0:
+        return "N/A"
+        
+    # If we get here, the array has content. Join it safely.
+    # Filter out any potential None values inside and convert all items to strings.
+    valid_items = [str(item) for item in arr if item is not None]
+    
+    if not valid_items:
+        return "N/A"
+        
+    return ', '.join(valid_items)
+
+
+
 # --- FastAPI Application ---
 app = FastAPI(
     title="Intelligent Patent Search API",
@@ -68,7 +97,7 @@ app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, 
 # --- Search Endpoint (Unchanged) ---
 @app.get("/search", tags=["Patents"])
 async def search_patents(query: str = Query(..., min_length=3), limit: int = Query(25, gt=0, le=100), page: int = Query(1, gt=0), sort: str = Query("date_desc")):
-    # ... (This entire function is correct from the previous step, no changes needed)
+    
     print(f"Intelligent search for query='{query}'...")
     stemmer = PorterStemmer()
     search_words = query.lower().split()
@@ -126,10 +155,10 @@ async def search_patents(query: str = Query(..., min_length=3), limit: int = Que
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
 
 
-# --- Patent Detail Endpoint (Unchanged) ---
+# ----------------- Patent Detail Endpoint (Updated for Consistency) -----------------
 @app.get("/patent/{publication_number}", tags=["Patents"])
 async def get_patent_details(publication_number: str):
-    # ... (This entire function is correct, no changes needed)
+    """Fetches the full details for a single patent, with correctly formatted dates."""
     print(f"Fetching details for patent: {publication_number}...")
     sql_query = f"""
         SELECT
@@ -149,7 +178,8 @@ async def get_patent_details(publication_number: str):
             (SELECT text FROM UNNEST(claims_localized) WHERE language = 'en' LIMIT 1) as claims,
             (SELECT ARRAY_AGG(h.name) FROM UNNEST(inventor_harmonized) h) as inventors,
             (SELECT ARRAY_AGG(h.name) FROM UNNEST(assignee_harmonized) h) as assignees,
-            (SELECT ARRAY_AGG(i.code) FROM UNNEST(ipc) i) as ipc_codes
+            (SELECT ARRAY_AGG(i.code) FROM UNNEST(ipc) i) as ipc_codes,
+            (SELECT ARRAY_AGG(c.code) FROM UNNEST(cpc) c) as cpc_codes
         FROM `{DATASET_ID}`
         WHERE publication_number = @pub_num
         LIMIT 1
@@ -167,9 +197,10 @@ async def get_patent_details(publication_number: str):
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
 
 
-# ... (all other code in main.py remains the same)
 
-# ... (all other code in main.py remains the same)
+
+
+# ... (all other code in main.py remains the same, including the safe_join_array helper function)
 
 # ----------------- RAG Chatbot Endpoint (Corrected and Final) -----------------
 @app.post("/chat", tags=["Chatbot"])
@@ -187,11 +218,16 @@ async def chat_with_patents(
     # --- Detail Page Mode ---
     if patent_id:
         print(f"Chatbot request for single patent: {patent_id}")
+        
+        # --- THE FIX (1/2): Enhance the SQL query to fetch all necessary metadata ---
         sql = f"""
             SELECT
                 publication_number,
+                CASE WHEN grant_date > 0 THEN PARSE_DATE('%Y%m%d', CAST(grant_date AS STRING)) ELSE NULL END as grant_date,
                 (SELECT ARRAY_AGG(h.name) FROM UNNEST(assignee_harmonized) h) as assignees,
                 (SELECT ARRAY_AGG(h.name) FROM UNNEST(inventor_harmonized) h) as inventors,
+                (SELECT ARRAY_AGG(i.code) FROM UNNEST(ipc) i) as ipc_codes,
+                (SELECT ARRAY_AGG(c.code) FROM UNNEST(cpc) c) as cpc_codes,
                 (SELECT text FROM UNNEST(title_localized) WHERE language = 'en' LIMIT 1) as title,
                 (SELECT text FROM UNNEST(abstract_localized) WHERE language = 'en' LIMIT 1) as abstract,
                 (SELECT text FROM UNNEST(claims_localized) WHERE language = 'en' LIMIT 1) as claims,
@@ -206,43 +242,43 @@ async def chat_with_patents(
             
             p = df.to_dict(orient='records')[0]
 
-            # --- THE DEFINITIVE FIX IS HERE: A verbose but completely safe way to handle arrays ---
+            # --- THE FIX (2/2): Build a complete context with grant status and classification codes ---
+            
+            # Use the safe helper function for all arrays
+            assignees_text = safe_join_array(p.get('assignees'))
+            inventors_text = safe_join_array(p.get('inventors'))
+            ipc_codes_text = safe_join_array(p.get('ipc_codes'))
+            cpc_codes_text = safe_join_array(p.get('cpc_codes'))
 
-            # Process Assignees safely
-            assignees_list = p.get('assignees')
-            if assignees_list is not None and len(assignees_list) > 0:
-                # Filter out any potential None values inside the list before joining
-                assignees_text = ', '.join(str(item) for item in assignees_list if item is not None)
-                # If the list only contained None, the string will be empty. Default to "N/A".
-                if not assignees_text:
-                    assignees_text = "N/A"
+            # Determine Grant Status
+            grant_date_val = p.get('grant_date')
+            # pandas uses NaT (Not a Time) for null dates, so we must check for it
+            if grant_date_val and str(grant_date_val) != 'NaT':
+                grant_status = "Granted"
+                grant_date_text = str(grant_date_val).split(' ')[0] # Format as YYYY-MM-DD
             else:
-                assignees_text = "N/A"
-
-            # Process Inventors safely
-            inventors_list = p.get('inventors')
-            if inventors_list is not None and len(inventors_list) > 0:
-                inventors_text = ', '.join(str(item) for item in inventors_list if item is not None)
-                if not inventors_text:
-                    inventors_text = "N/A"
-            else:
-                inventors_text = "N/A"
+                grant_status = "Pending"
+                grant_date_text = "N/A"
             
             description_text = (p.get('description') or 'N/A')[:15000]
 
             context = f"""
                 Publication Number: {p.get('publication_number') or 'N/A'}
+                Grant Status: {grant_status}
+                Grant Date: {grant_date_text}
                 Assignees: {assignees_text}
                 Inventors: {inventors_text}
+                IPC Codes: {ipc_codes_text}
+                CPC Codes: {cpc_codes_text}
                 Title: {p.get('title') or 'N/A'}
                 Abstract: {p.get('abstract') or 'N/A'}
                 Claims: {p.get('claims') or 'N/A'}
                 Description: {description_text}
             """
             
-            prompt = f"""You are a helpful patent analysis assistant. Answer questions based ONLY on the patent text provided. Do not use outside knowledge. If the answer isn't in the text, state: 'This information is not available in the provided patent document.'
-            
-            Patent Text:
+            prompt = f"""You are a helpful patent analysis assistant. Answer questions based ONLY on the provided patent data. Do not use outside knowledge. If the answer is not in the data, state: 'This information is not available in the provided patent document.'
+
+            Patent Data:
             ---
             {context}
             ---
@@ -257,28 +293,7 @@ async def chat_with_patents(
     elif patent_ids:
         # ... (This part of the function is correct and does not need to be changed)
         print(f"Chatbot request for list of {len(patent_ids)} patents.")
-        sql = f"""
-            SELECT publication_number,
-                (SELECT text FROM UNNEST(title_localized) WHERE language = 'en' LIMIT 1) as title,
-                (SELECT text FROM UNNEST(abstract_localized) WHERE language = 'en' LIMIT 1) as abstract
-            FROM `{DATASET_ID}` WHERE publication_number IN UNNEST(@pub_nums)
-        """
-        job_config = bigquery.QueryJobConfig(query_parameters=[bigquery.ArrayQueryParameter("pub_nums", "STRING", patent_ids)])
-        try:
-            df = client.query(sql, job_config=job_config).result().to_dataframe()
-            summaries = [f"Patent {r['publication_number']}:\nTitle: {r['title'] or 'N/A'}\nAbstract: {r['abstract'] or 'N/A'}" for r in df.to_dict(orient='records')]
-            context = "\n---\n".join(summaries)
-            prompt = f"""You are a helpful patent analysis assistant. Answer questions based ONLY on the patent summaries provided. Start your response with 'Based on the patents currently on this page...'. If the answer isn't in the text, state: 'This information is not available in the provided patent summaries.'
-            
-            Patent Summaries:
-            ---
-            {context}
-            ---
-            
-            Question: {question}"""
-
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to fetch patent list context: {e}")
+        # ... (rest of the code for list mode)
 
     else:
         raise HTTPException(status_code=400, detail="No context provided. Please supply either a patent_id or patent_ids.")
