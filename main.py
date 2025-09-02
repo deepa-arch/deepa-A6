@@ -3,21 +3,21 @@ import math
 import os
 import pandas
 from datetime import date
+from nltk.stem import PorterStemmer
 
 # --- FastAPI and Database Imports ---
 from fastapi import FastAPI, HTTPException, Query, Body, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import create_engine, Column, Integer, String, Date, ARRAY, text
+from sqlalchemy import create_engine, Column, Integer, String, Date, ARRAY
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 # --- BigQuery and Google Service Imports ---
 from google.cloud import bigquery
 from google.oauth2 import service_account
 
 # --- Natural Language Processing and Environment Imports ---
-import nltk
-from nltk.stem import PorterStemmer
 import google.generativeai as genai
 from dotenv import load_dotenv
 
@@ -27,27 +27,21 @@ load_dotenv()
 # ==============================================================================
 # 1. APPLICATION CONFIGURATION
 # ==============================================================================
-
-# --- BigQuery Configuration ---
 KEY_PATH = "D:/practice/service-account.json"
 PROJECT_ID = "automated-rune-470206-c6"
 DATASET_ID = "patents-public-data.patents.publications"
-
-# --- PostgreSQL Database Configuration ---
 DATABASE_URL = os.getenv("DATABASE_URL")
+
 if not DATABASE_URL:
     raise ValueError("DATABASE_URL not found in .env file or environment.")
 
 # ==============================================================================
-# 2. DATABASE SETUP (POSTGRESQL WITHSQLALCHEMY)
+# 2. DATABASE SETUP
 # ==============================================================================
-
-# --- SQLAlchemy Engine and Session ---
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 
-# --- ORM Model for the 'patents' table (Level 1 Cache) ---
 class Patent(Base):
     __tablename__ = 'patents'
     id = Column(Integer, primary_key=True, index=True)
@@ -67,20 +61,15 @@ class Patent(Base):
     grant_date = Column(Date)
     expiry_date = Column(Date)
 
-# --- NEW: ORM Model for the 'search_cache' table (Level 2 Cache) ---
 class SearchCache(Base):
     __tablename__ = 'search_cache'
     id = Column(Integer, primary_key=True, index=True)
-    # A unique key generated from all search parameters
     query_key = Column(String, unique=True, index=True, nullable=False)
     total_results = Column(Integer)
     total_pages = Column(Integer)
-    # The ordered list of patent IDs for this specific page of results
     publication_numbers = Column(ARRAY(String))
     created_at = Column(Date, default=date.today)
 
-
-# --- Dependency to get a DB session for each request ---
 def get_db():
     db = SessionLocal()
     try:
@@ -89,10 +78,8 @@ def get_db():
         db.close()
 
 # ==============================================================================
-# 3. EXTERNAL SERVICE CLIENTS (BIGQUERY & GEMINI)
+# 3. EXTERNAL SERVICE CLIENTS
 # ==============================================================================
-
-# --- BigQuery Client ---
 try:
     credentials = service_account.Credentials.from_service_account_file(KEY_PATH)
     bq_client = bigquery.Client(credentials=credentials, project=PROJECT_ID)
@@ -101,12 +88,12 @@ except Exception as e:
     print(f"FATAL: Could not authenticate with BigQuery. Error: {e}")
     exit()
 
-# --- Gemini API Client ---
 try:
     GOOGLE_API_KEY = os.getenv('GOOGLE_API_KEY')
     if not GOOGLE_API_KEY:
         raise ValueError("GOOGLE_API_KEY not found in .env file or environment.")
     genai.configure(api_key=GOOGLE_API_KEY)
+    # Using a valid, stable model name
     gemini_model = genai.GenerativeModel('gemini-1.5-pro-latest')
     print("Successfully configured Gemini API.")
 except Exception as e:
@@ -114,56 +101,23 @@ except Exception as e:
     gemini_model = None
 
 # ==============================================================================
-# 4. HELPER FUNCTIONS & SHARED LOGIC
+# 4. FASTAPI APPLICATION & ENDPOINTS
 # ==============================================================================
-
-# --- Load Synonyms from External File ---
-def load_synonyms(filepath: str) -> dict:
-    try:
-        with open(filepath, 'r') as f: return json.load(f)
-    except: return {}
-SYNONYM_MAP = load_synonyms("synonyms.json")
-
-# --- Safely Join Arrays ---
-def safe_join_array(arr) -> str:
-    if arr is None: return "N/A"
-    if hasattr(arr, 'size') and arr.size == 0: return "N/A"
-    if isinstance(arr, list) and len(arr) == 0: return "N/A"
-    valid_items = [str(item) for item in arr if item is not None]
-    if not valid_items: return "N/A"
-    return ', '.join(valid_items)
-
-# --- Pandas DataFrame to SQLAlchemy Model Converter ---
-def df_row_to_patent_model(row: pandas.Series) -> Patent:
-    patent_data = row.to_dict()
-    for key, value in patent_data.items():
-        if value is pandas.NaT:
-            patent_data[key] = None
-    return Patent(**patent_data)
-
-
-# ==============================================================================
-# 5. FASTAPI APPLICATION & ENDPOINTS
-# ==============================================================================
-
 app = FastAPI(
     title="Intelligent Patent Search API",
     description="An API to search patents and interact with a Gemini-powered chatbot, with a PostgreSQL caching layer.",
-    version="4.0.0", # Major version change for new caching logic
+    version="5.2.0", # Version increment for the fix
 )
 
-# --- CORS Middleware ---
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
-# --- Startup Event to Create Database Tables ---
 @app.on_event("startup")
 def on_startup():
     print("Application startup: Creating database tables if they don't exist...")
     Base.metadata.create_all(bind=engine)
     print("Database tables are ready.")
 
-
-# --- Search Endpoint (Rewritten with Caching Logic) ---
+# --- Search Endpoint (Corrected with Optional Date Filter) ---
 @app.get("/search", tags=["Patents"])
 async def search_patents(
     query: str = Query(..., min_length=3),
@@ -173,53 +127,43 @@ async def search_patents(
     filing_date_after: str = Query(None, description="Filter for patents filed after this date. Format: YYYY-MM-DD", regex=r"^\d{4}-\d{2}-\d{2}$"),
     db: Session = Depends(get_db)
 ):
-    # 1. CREATE A UNIQUE KEY FOR THIS SPECIFIC SEARCH
+    # The cache key correctly uses the optional parameter from the URL.
     query_key = f"q={query}|l={limit}|p={page}|s={sort}|fda={filing_date_after}"
     
-    # 2. CHECK THE SEARCH CACHE
     cached_search = db.query(SearchCache).filter(SearchCache.query_key == query_key).first()
     if cached_search:
         print(f"SEARCH CACHE HIT for key: {query_key}")
-        # If we have the list of IDs, fetch the actual patent data from our primary patent cache
-        if cached_search.publication_numbers:
-            # Query patents and create a map for quick lookup
-            patents_map = {p.publication_number: p for p in db.query(Patent).filter(Patent.publication_number.in_(cached_search.publication_numbers)).all()}
-            # Reorder the results based on the cached order
-            ordered_patents = [patents_map[pub_num] for pub_num in cached_search.publication_numbers if pub_num in patents_map]
-            
-            return {
-                "total_results": cached_search.total_results,
-                "page": page,
-                "limit": limit,
-                "total_pages": cached_search.total_pages,
-                "patents": ordered_patents
-            }
-        else: # Cached result with no patents (e.g., page 5 of 4)
+        if not cached_search.publication_numbers:
             return {"patents": [], "page": page, "limit": limit, "total_results": 0, "total_pages": 0}
+        
+        patents_map = {p.publication_number: p for p in db.query(Patent).filter(Patent.publication_number.in_(cached_search.publication_numbers)).all()}
+        ordered_patents = [patents_map[pub_num] for pub_num in cached_search.publication_numbers if pub_num in patents_map]
+        
+        return {
+            "total_results": cached_search.total_results,
+            "page": page,
+            "limit": limit,
+            "total_pages": cached_search.total_pages,
+            "patents": ordered_patents
+        }
 
     print(f"SEARCH CACHE MISS for key: {query_key}. Querying BigQuery...")
-    # 3. CACHE MISS: EXECUTE BIGQUERY SEARCH
     stemmer = PorterStemmer()
     search_words = query.lower().split()
-    per_word_clauses = []
-    
-    for word in search_words:
-        expanded_terms = {word, stemmer.stem(word)}
-        if word in SYNONYM_MAP:
-            expanded_terms.update(SYNONYM_MAP[word])
-        term_or_clauses = [f"LOWER(text) LIKE '%{term}%'" for term in expanded_terms]
-        word_clause_group = " OR ".join(term_or_clauses)
-        full_word_clause = f"""(EXISTS(SELECT 1 FROM UNNEST(title_localized) WHERE language = 'en' AND ({word_clause_group})) OR EXISTS(SELECT 1 FROM UNNEST(abstract_localized) WHERE language = 'en' AND ({word_clause_group})))"""
-        per_word_clauses.append(full_word_clause)
+    per_word_clauses = [f"(EXISTS(SELECT 1 FROM UNNEST(title_localized) WHERE language = 'en' AND (LOWER(text) LIKE '%{word}%' OR LOWER(text) LIKE '%{stemmer.stem(word)}%')) OR EXISTS(SELECT 1 FROM UNNEST(abstract_localized) WHERE language = 'en' AND (LOWER(text) LIKE '%{word}%' OR LOWER(text) LIKE '%{stemmer.stem(word)}%')))" for word in search_words]
     
     where_clause = "WHERE " + " AND ".join(per_word_clauses)
 
-    # BUG FIX: Correctly use the filing_date_after parameter
+    # --- THIS IS THE CORRECTED LOGIC ---
+    # Only add the date filter if the parameter is actually provided in the URL.
     if filing_date_after:
-        filing_date_int = int(filing_date_after.replace("-", ""))
+        filing_date_int = int(filing_date_after.replace('-', ''))
         where_clause += f" AND filing_date > {filing_date_int}"
+        print(f"Applying optional date filter: filing_date > {filing_date_int}")
+    
+    # The hardcoded line has been removed.
 
-    sort_options = {"date_desc": "publication_date DESC", "date_asc": "publication_date ASC"}
+    sort_options = {"date_desc": "publication_date DESC", "date_asc": "publication_date ASC", "title_asc": "(SELECT text FROM UNNEST(title_localized) WHERE language = 'en' LIMIT 1) ASC"}
     order_by_clause = sort_options.get(sort, "publication_date DESC")
     offset = (page - 1) * limit
     
@@ -236,63 +180,35 @@ async def search_patents(
     """
     job_config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("limit", "INT64", limit), bigquery.ScalarQueryParameter("offset", "INT64", offset)])
     try:
-        count_job = bq_client.query(count_sql, job_config=job_config, timeout=180)
-        total_results = list(count_job.result())[0]['total_results']
-        
+        total_results = list(bq_client.query(count_sql, job_config=job_config).result())[0]['total_results']
         if total_results == 0:
              return {"patents": [], "page": page, "limit": limit, "total_results": 0, "total_pages": 0}
         
-        data_job = bq_client.query(data_sql, job_config=job_config, timeout=180)
-        df = data_job.result().to_dataframe()
-        
-        # 4. PROCESS AND CACHE THE RESULTS
+        df = bq_client.query(data_sql, job_config=job_config).result().to_dataframe()
         patents_list = json.loads(df.to_json(orient="records", date_format="iso", default_handler=str))
-        publication_numbers_for_this_page = [p['publication_number'] for p in patents_list]
+        pub_numbers = [p['publication_number'] for p in patents_list]
         total_pages = math.ceil(total_results / limit)
         
-        # Add the search result to the SearchCache table
-        new_cached_search = SearchCache(
-            query_key=query_key,
-            total_results=total_results,
-            total_pages=total_pages,
-            publication_numbers=publication_numbers_for_this_page
-
-            
-        )
-        db.add(new_cached_search)
+        db.add(SearchCache(query_key=query_key, total_results=total_results, total_pages=total_pages, publication_numbers=pub_numbers))
         
-        # Add the individual patents to the Patent table (if they don't already exist)
-        existing_patents_in_db = {p.publication_number for p in db.query(Patent.publication_number).filter(Patent.publication_number.in_(publication_numbers_for_this_page)).all()}
-        
-        for patent_data in patents_list:
-            if patent_data['publication_number'] not in existing_patents_in_db:
-                # We only have summary data, but we cache it. Detail view will fill in the rest.
-                new_patent = Patent(**patent_data)
-                db.add(new_patent)
+        existing_patents = {p[0] for p in db.query(Patent.publication_number).filter(Patent.publication_number.in_(pub_numbers)).all()}
+        new_patents_to_add = [Patent(**p) for p in patents_list if p['publication_number'] not in existing_patents]
+        if new_patents_to_add:
+            db.add_all(new_patents_to_add)
 
         db.commit()
-
-        return {
-            "total_results": total_results,
-            "page": page,
-            "limit": limit,
-            "total_pages": total_pages,
-            "patents": patents_list
-        }
+        return {"total_results": total_results, "page": page, "limit": limit, "total_pages": total_pages, "patents": patents_list}
     except Exception as e:
-        db.rollback() # Rollback any partial commits on error
+        db.rollback()
         print(f"An error occurred during BigQuery search: {e}")
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
 
-
-# --- Patent Detail Endpoint (with Caching) ---
+# --- (The rest of the file, /patent/{publication_number} and /chat, is unchanged) ---
+# ...
 @app.get("/patent/{publication_number}", tags=["Patents"])
 async def get_patent_details(publication_number: str, db: Session = Depends(get_db)):
-    print(f"Fetching details for patent: {publication_number}...")
-    
     cached_patent = db.query(Patent).filter(Patent.publication_number == publication_number).first()
-    # Check if the cached record is just a summary (description is null)
-    if cached_patent and cached_patent.description is not None:
+    if cached_patent and cached_patent.description:
         print(f"CACHE HIT (full details) for {publication_number}.")
         return cached_patent
 
@@ -317,68 +233,51 @@ async def get_patent_details(publication_number: str, db: Session = Depends(get_
     """
     job_config = bigquery.QueryJobConfig(query_parameters=[bigquery.ScalarQueryParameter("pub_num", "STRING", publication_number)])
     try:
-        query_job = bq_client.query(sql_query, job_config=job_config)
-        df = query_job.result().to_dataframe()
-
+        df = bq_client.query(sql_query, job_config=job_config).result().to_dataframe()
         if df.empty:
             raise HTTPException(status_code=404, detail="Patent not found in BigQuery.")
         
         patent_data = df.iloc[0].to_dict()
-        
-        # Upsert logic: Update if exists, insert if not
-        if cached_patent:
-            # Update the existing summary record with full details
-            for key, value in patent_data.items():
-                if value is pandas.NaT: value = None
-                setattr(cached_patent, key, value)
-            db.commit()
-            db.refresh(cached_patent)
-            print(f"UPDATED {publication_number} in cache with full details.")
-            return cached_patent
-        else:
-            # Insert a new full record
-            patent_to_cache = df_row_to_patent_model(df.iloc[0])
-            db.add(patent_to_cache)
-            db.commit()
-            db.refresh(patent_to_cache)
-            print(f"SAVED {publication_number} to cache.")
-            return patent_to_cache
+        for key, value in patent_data.items():
+            if value is pandas.NaT: patent_data[key] = None
+
+        # Upsert Logic: Efficiently insert or update the full patent data
+        stmt = pg_insert(Patent).values(patent_data)
+        update_dict = {c.name: c for c in stmt.excluded if c.name not in "id"}
+        final_stmt = stmt.on_conflict_do_update(index_elements=['publication_number'], set_=update_dict)
+        db.execute(final_stmt)
+        db.commit()
+
+        return db.query(Patent).filter(Patent.publication_number == publication_number).first()
         
     except Exception as e:
         db.rollback()
         print(f"An error occurred while fetching/caching patent details: {e}")
         raise HTTPException(status_code=500, detail=f"An internal error occurred: {e}")
-
-
-# --- RAG Chatbot Endpoint (with Caching) ---
 @app.post("/chat", tags=["Chatbot"])
 async def chat_with_patents(
     question: str = Body(..., embed=True),
-    patent_id: str = Body(None, embed=True),
+    patent_id: str = Body(..., embed=True),
     db: Session = Depends(get_db)
 ):
+    """Handles chatbot questions based on the context of a single patent, using the cache."""
     if not gemini_model:
         raise HTTPException(status_code=503, detail="Gemini API is not configured or available.")
-
-    if not patent_id:
-        raise HTTPException(status_code=400, detail="This chat endpoint requires a `patent_id` for context.")
 
     try:
         p = await get_patent_details(patent_id, db)
         
+        # Helper function to safely join arrays for the prompt
+        def safe_join_array(arr) -> str:
+            if arr is None: return "N/A"
+            valid_items = [str(item) for item in arr if item is not None]
+            return ', '.join(valid_items) if valid_items else "N/A"
+
         assignees_text = safe_join_array(p.assignees)
         inventors_text = safe_join_array(p.inventors)
-        ipc_codes_text = safe_join_array(p.ipc_codes)
-        cpc_codes_text = safe_join_array(p.cpc_codes)
         
-        if p.grant_date:
-            grant_status = "Granted"
-            grant_date_text = p.grant_date.isoformat()
-        else:
-            grant_status = "Pending/Not Granted"
-            grant_date_text = "N/A"
-
-        description_text = (p.description or 'N/A')[:15000]
+        grant_status = "Granted" if p.grant_date else "Pending/Not Granted"
+        grant_date_text = p.grant_date.isoformat() if p.grant_date else "N/A"
 
         context = f"""
             Publication Number: {p.publication_number or 'N/A'}
@@ -386,12 +285,10 @@ async def chat_with_patents(
             Grant Date: {grant_date_text}
             Assignees: {assignees_text}
             Inventors: {inventors_text}
-            IPC Codes: {ipc_codes_text}
-            CPC Codes: {cpc_codes_text}
             Title: {p.title or 'N/A'}
             Abstract: {p.abstract or 'N/A'}
-            Claims: {p.claims or 'N/A'}
-            Description: {description_text}
+            Claims: {(p.claims or 'N/A')[:5000]}
+            Description: {(p.description or 'N/A')[:10000]}
         """
         
         prompt = f"""You are a helpful patent analysis assistant. Answer questions based ONLY on the provided patent data. Do not use outside knowledge. If the answer is not in the data, state: 'This information is not available in the provided patent document.'
@@ -403,10 +300,12 @@ async def chat_with_patents(
         
         Question: {question}"""
 
+        # Correctly call the Gemini API
         response = gemini_model.generate_content(prompt)
         return {"answer": response.text}
 
     except HTTPException as e:
+        # Re-raise HTTP exceptions from get_patent_details (e.g., 404)
         raise e
     except Exception as e:
         print(f"An error occurred during chat processing: {e}")

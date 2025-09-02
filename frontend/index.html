@@ -3,19 +3,20 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Patent Search</title>
+    <title>Intelligent Patent Search</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
-    <div class="container">
-        <h1>Patent Search Engine</h1>
-        
-        <!-- Search View -->
+    <main class="container">
+        <!-- Search View: The main landing page -->
         <div id="search-view">
-            <form id="search-form">
-                <input type="text" id="search-input" placeholder="Search for patents..." required>
-                <button type="submit">Search</button>
-            </form>
+            <header>
+                <h1>Intelligent Patent Search</h1>
+                <form id="search-form">
+                    <input type="text" id="search-input" placeholder="Search for patents (e.g., 'aspirin')..." required>
+                    <button type="submit">Search</button>
+                </form>
+            </header>
 
             <div class="controls-container">
                 <div>
@@ -43,52 +44,42 @@
                         <tr>
                             <th>Publication Number</th>
                             <th>Title</th>
-                            <th>Date</th>
-                            <th>Applicants</th>
-                            <!-- THE ONLY CHANGE IS HERE -->
-                            <th>Expiry Date</th>
-                            <th>Abstract</th>
+                            <th>Publication Date</th>
+                            <th>Assignees</th>
+                            <th>Est. Expiry Date</th>
                         </tr>
                     </thead>
-                    <tbody id="results-body">
-                        <!-- Search results will be dynamically inserted here -->
-                    </tbody>
+                    <tbody id="results-body"></tbody>
                 </table>
             </div>
-
-            <div id="pagination-container">
-                <!-- Pagination controls will be inserted here -->
-            </div>
+            <div id="pagination-container"></div>
         </div>
 
-        <!-- Detail View (unchanged in HTML) -->
+        <!-- Detail View: Shown when a patent is clicked -->
         <div id="detail-view" class="hidden">
             <button id="back-button">&larr; Back to Search</button>
             <div id="patent-details"></div>
         </div>
         
+        <!-- Global Elements -->
         <div id="loader" class="loader hidden"></div>
-        <div id="no-results" class="hidden"><p>No results found.</p></div>
+        <div id="message-container" class="hidden"></div>
 
-        <!-- NEW: Chatbot Panel -->
- <!-- CHATBOT PANEL: Add the 'hidden' class here -->
+        <!-- Chatbot Panel: Hidden until detail view is active -->
         <div id="chatbot-container" class="hidden">
             <div id="chatbot-header">
-                <span>Chat with Patent</span>
+                <span>Chat with This Patent</span>
                 <button id="chatbot-toggle">-</button>
             </div>
             <div id="chatbot-body">
-                <div id="chat-messages">
-                    <div class="message bot">Hello! Ask me a question about the patent you are viewing.</div>
-                </div>
+                <div id="chat-messages"></div>
                 <div id="chat-input-container">
                     <input type="text" id="chat-input" placeholder="Ask a question...">
                     <button id="chat-send">Send</button>
                 </div>
             </div>
         </div>
-    </div>
-
+    </main>
     <script src="script.js"></script>
 </body>
 </html>

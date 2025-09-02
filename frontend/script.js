@@ -1,8 +1,7 @@
-// This single event listener wraps all the code to ensure the DOM is fully loaded before we try to access any elements.
 document.addEventListener('DOMContentLoaded', () => {
-    // --- Configuration & State ---
+    // --- Configuration & State Management ---
     const API_BASE_URL = 'http://127.0.0.1:8000';
-    let state = {
+    const state = {
         query: '',
         page: 1,
         limit: 25,
@@ -10,292 +9,231 @@ document.addEventListener('DOMContentLoaded', () => {
         totalPages: 1,
     };
 
-    // --- DOM Elements ---
-    // Search & Results View
-    const searchForm = document.getElementById('search-form');
-    const searchInput = document.getElementById('search-input');
-    const sortSelect = document.getElementById('sort-select');
-    const limitSelect = document.getElementById('limit-select');
-    const loader = document.getElementById('loader');
-    const resultsInfo = document.getElementById('results-info');
-    const tableBody = document.getElementById('results-body');
-    const paginationContainer = document.getElementById('pagination-container');
-    const noResults = document.getElementById('no-results');
-    
+    // --- DOM Element Cache ---
+    const dom = {
+        searchView: document.getElementById('search-view'),
+        detailView: document.getElementById('detail-view'),
+        searchForm: document.getElementById('search-form'),
+        searchInput: document.getElementById('search-input'),
+        sortSelect: document.getElementById('sort-select'),
+        limitSelect: document.getElementById('limit-select'),
+        loader: document.getElementById('loader'),
+        resultsInfo: document.getElementById('results-info'),
+        tableBody: document.getElementById('results-body'),
+        paginationContainer: document.getElementById('pagination-container'),
+        messageContainer: document.getElementById('message-container'),
+        backButton: document.getElementById('back-button'),
+        patentDetailsContainer: document.getElementById('patent-details'),
+        chatbotContainer: document.getElementById('chatbot-container'),
+        chatbotBody: document.getElementById('chatbot-body'),
+        chatbotToggle: document.getElementById('chatbot-toggle'),
+        chatMessages: document.getElementById('chat-messages'),
+        chatInput: document.getElementById('chat-input'),
+        chatSend: document.getElementById('chat-send'),
+    };
 
-    // Detail View
-    const searchView = document.getElementById('search-view');
-    const detailView = document.getElementById('detail-view');
-    const backButton = document.getElementById('back-button');
-    const patentDetailsContainer = document.getElementById('patent-details');
-    
-
-    // Chatbot View
-    const chatbotContainer = document.getElementById('chatbot-container');
-    const chatbotBody = document.getElementById('chatbot-body');
-    const chatbotToggle = document.getElementById('chatbot-toggle');
-    const chatMessages = document.getElementById('chat-messages');
-    const chatInput = document.getElementById('chat-input');
-    const chatSend = document.getElementById('chat-send');
-
-    // --- Helper Functions ---
-    const showLoader = (show) => loader.classList.toggle('hidden', !show);
-
+    // --- Utility & Helper Functions ---
+    const showLoader = (show) => dom.loader.classList.toggle('hidden', !show);
+    const showMessage = (message, type = 'error') => {
+        dom.messageContainer.textContent = message;
+        dom.messageContainer.className = `message-${type}`;
+        dom.messageContainer.classList.remove('hidden');
+    };
+    const hideMessage = () => dom.messageContainer.classList.add('hidden');
+    const formatDate = (dateString) => dateString ? new Date(dateString).toLocaleDateString() : 'N/A';
     const highlightKeywords = (text, query) => {
         if (!query || !text) return text;
-        const escapedQuery = query.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-        const regex = new RegExp(escapedQuery.split(' ').join('|'), 'gi');
+        const keywords = query.split(' ').filter(k => k.length > 2);
+        const regex = new RegExp(keywords.join('|'), 'gi');
         return text.replace(regex, (match) => `<mark>${match}</mark>`);
     };
 
-    // --- Core Search & Render Logic ---
-    const fetchAndRenderResults = async () => {
-        if (!state.query) return;
-
-        showLoader(true);
-        tableBody.innerHTML = '';
-        noResults.classList.add('hidden');
-        paginationContainer.innerHTML = '';
-        resultsInfo.innerHTML = '';
-
-        try {
+    // --- API Call Functions ---
+    const api = {
+        search: async () => {
             const url = `${API_BASE_URL}/search?query=${encodeURIComponent(state.query)}&limit=${state.limit}&page=${state.page}&sort=${state.sort}`;
             const response = await fetch(url);
-
-            if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.detail || `HTTP error! status: ${response.status}`);
-            }
-            const data = await response.json();
-
-            state.totalPages = data.total_pages;
-
-            if (data.patents && data.patents.length > 0) {
-                renderTable(data.patents);
-                updatePagination(data);
-            } else {
-                noResults.classList.remove('hidden');
-            }
-        } catch (error) {
-            console.error('Fetch failed:', error);
-            resultsInfo.textContent = `An error occurred while fetching data: ${error.message}`;
-        } finally {
-            showLoader(false);
-        }
-    };
-
-    const renderTable = (patents) => {
-        patents.forEach(patent => {
-            const row = document.createElement('tr');
-            row.dataset.pubNo = patent.publication_number; // For click event and chatbot context
-
-            const titleHtml = highlightKeywords(patent.title || 'N/A', state.query);
-            const abstractHtml = highlightKeywords(patent.abstract || 'N/A', state.query);
-
-            row.innerHTML = `
-                <td>${patent.publication_number}</td>
-                <td>${titleHtml}</td>
-                <td>${patent.publication_date ? new Date(patent.publication_date).toLocaleDateString() : 'N/A'}</td>
-                <td>${patent.assignees?.join(', ') || 'N/A'}</td>
-                <td>${patent.expiry_date ? new Date(patent.expiry_date).toLocaleDateString() : 'N/A'}</td>
-                <td class="abstract-cell">${abstractHtml}</td>
-            `;
-            tableBody.appendChild(row);
-        });
-    };
-
-    const displayPatentDetail = (patent) => {
-        // Store the ID on the container so the chatbot can find it
-        patentDetailsContainer.dataset.pubNo = patent.publication_number;
-
-        const titleHtml = highlightKeywords(patent.title || 'No Title Available', state.query);
-        const abstractHtml = highlightKeywords(patent.abstract || 'Not available.', state.query);
-        const claimsHtml = highlightKeywords(patent.claims || 'Not available.', state.query);
-        const descriptionHtml = highlightKeywords(patent.description?.substring(0, 2000) || 'Not available.', state.query); // Truncate long descriptions
-
-        patentDetailsContainer.innerHTML = `
-            <h2>${titleHtml}</h2>
-            <p><strong>Publication Number:</strong> ${patent.publication_number}</p>
-            <p><strong>Publication Date:</strong> ${patent.publication_date ? new Date(patent.publication_date).toLocaleDateString() : 'N/A'}</p>
-            <p><strong>Estimated Expiry Date:</strong> ${patent.expiry_date ? new Date(patent.expiry_date).toLocaleDateString() : 'N/A'}</p>
-            
-            <h3>Inventors</h3>
-            <ul>${patent.inventors?.map(i => `<li>${i}</li>`).join('') || '<li>N/A</li>'}</ul>
-            
-            <h3>Assignees</h3>
-            <ul>${patent.assignees?.map(a => `<li>${a}</li>`).join('') || '<li>N/A</li>'}</ul>
-
-            <h3>Abstract</h3>
-            <p>${abstractHtml}</p>
-
-            <h3>Claims</h3>
-            <p>${claimsHtml}</p>
-
-            <h3>Description (Excerpt)</h3>
-            <p>${descriptionHtml}...</p>
-        `;
-        searchView.classList.add('hidden');
-        detailView.classList.remove('hidden');
-
-        // --- CHANGE 1: SHOW THE CHATBOT ---
-        // When the detail view is shown, also show the chatbot.
-        chatbotContainer.classList.remove('hidden');
-    };
-
-    const updatePagination = (data) => {
-        const { total_results, page, limit, total_pages } = data;
-        if (!total_pages || total_pages <= 1) {
-            paginationContainer.innerHTML = '';
-            resultsInfo.textContent = `Showing ${total_results} of ${total_results} results.`;
-            return;
-        };
-
-        const start = (page - 1) * limit + 1;
-        const end = Math.min(page * limit, total_results);
-        resultsInfo.textContent = `Showing ${start}-${end} of ${total_results} results.`;
-
-        const prevButton = document.createElement('button');
-        prevButton.textContent = 'Previous';
-        prevButton.disabled = page === 1;
-        prevButton.addEventListener('click', () => { state.page--; fetchAndRenderResults(); });
-
-        const nextButton = document.createElement('button');
-        nextButton.textContent = 'Next';
-        nextButton.disabled = page === total_pages;
-        nextButton.addEventListener('click', () => { state.page++; fetchAndRenderResults(); });
-        
-        const pageInfo = document.createElement('span');
-        pageInfo.textContent = `Page ${page} of ${total_pages}`;
-
-        paginationContainer.innerHTML = '';
-        paginationContainer.append(prevButton, pageInfo, nextButton);
-    };
-
-    // --- Chatbot Logic ---
-    const addMessage = (text, sender) => {
-        const messageDiv = document.createElement('div');
-        messageDiv.className = `message ${sender}`;
-        // To render newlines from the bot, we can use innerText
-        messageDiv.innerText = text;
-        chatMessages.appendChild(messageDiv);
-        chatMessages.scrollTop = chatMessages.scrollHeight;
-    };
-
-    const handleSendMessage = async () => {
-        const question = chatInput.value.trim();
-        if (!question) return;
-
-        addMessage(question, 'user');
-        chatInput.value = '';
-        addMessage('Thinking...', 'bot bot-loading'); // Use two classes for easy selection
-
-        let requestBody = {};
-        const isDetailView = !detailView.classList.contains('hidden');
-
-        if (isDetailView) {
-            const currentPatentId = patentDetailsContainer.dataset.pubNo;
-            if (currentPatentId) {
-                requestBody = { question, patent_id: currentPatentId };
-            }
-        } else {
-            const patentIds = Array.from(tableBody.querySelectorAll('tr')).map(row => row.dataset.pubNo);
-            if (patentIds.length > 0) {
-                requestBody = { question, patent_ids: patentIds };
-            }
-        }
-
-        const loadingMessage = document.querySelector('.bot-loading');
-
-        if (Object.keys(requestBody).length === 0) {
-            if(loadingMessage) loadingMessage.remove();
-            addMessage("I don't have any patent context. Please perform a search or view a patent's details.", 'bot');
-            return;
-        }
-
-        try {
+            if (!response.ok) throw new Error((await response.json()).detail);
+            return await response.json();
+        },
+        getPatentDetails: async (pubNo) => {
+            const response = await fetch(`${API_BASE_URL}/patent/${pubNo}`);
+            if (!response.ok) throw new Error((await response.json()).detail);
+            return await response.json();
+        },
+        chat: async (question, patentId) => {
             const response = await fetch(`${API_BASE_URL}/chat`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(requestBody)
+                body: JSON.stringify({ question, patent_id: patentId })
             });
-
-            if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.detail || 'The AI model failed to respond.');
-            }
-
-            const data = await response.json();
-            if(loadingMessage) loadingMessage.remove();
-            addMessage(data.answer, 'bot');
-
-        } catch (error) {
-            console.error('Chatbot fetch error:', error);
-            if(loadingMessage) loadingMessage.remove();
-            addMessage(`Sorry, I ran into an error: ${error.message}`, 'bot');
+            if (!response.ok) throw new Error((await response.json()).detail);
+            return await response.json();
         }
     };
 
-    // --- Event Listeners ---
-    searchForm.addEventListener('submit', (e) => {
+    // --- Render Functions ---
+    const render = {
+        table: (patents) => {
+            dom.tableBody.innerHTML = '';
+            if (!patents || patents.length === 0) {
+                showMessage('No results found for this query.', 'info');
+                return;
+            }
+            patents.forEach(patent => {
+                const row = dom.tableBody.insertRow();
+                row.dataset.pubNo = patent.publication_number;
+                row.innerHTML = `
+                    <td>${patent.publication_number}</td>
+                    <td>${highlightKeywords(patent.title, state.query) || 'N/A'}</td>
+                    <td>${formatDate(patent.publication_date)}</td>
+                    <td>${patent.assignees?.join(', ') || 'N/A'}</td>
+                    <td>${formatDate(patent.expiry_date)}</td>
+                `;
+            });
+        },
+        pagination: (data) => {
+            const { total_results, page, limit, total_pages } = data;
+            dom.paginationContainer.innerHTML = '';
+            if (!total_pages || total_pages <= 1) {
+                dom.resultsInfo.textContent = `Showing ${total_results} results.`;
+                return;
+            }
+            dom.resultsInfo.textContent = `Showing ${ (page - 1) * limit + 1 }-${Math.min(page * limit, total_results)} of ${total_results} results.`;
+            dom.paginationContainer.innerHTML = `
+                <button id="prev-page" ${page === 1 ? 'disabled' : ''}>Previous</button>
+                <span>Page ${page} of ${total_pages}</span>
+                <button id="next-page" ${page === total_pages ? 'disabled' : ''}>Next</button>
+            `;
+        },
+        patentDetail: (patent) => {
+            dom.patentDetailsContainer.dataset.pubNo = patent.publication_number;
+            dom.patentDetailsContainer.innerHTML = `
+                <h2>${highlightKeywords(patent.title, state.query)}</h2>
+                <p><strong>Publication Number:</strong> ${patent.publication_number}</p>
+                <p><strong>Publication Date:</strong> ${formatDate(patent.publication_date)}</p>
+                <p><strong>Estimated Expiry Date:</strong> ${formatDate(patent.expiry_date)}</p>
+                <h3>Inventors</h3>
+                <ul>${patent.inventors?.map(i => `<li>${i}</li>`).join('') || '<li>N/A</li>'}</ul>
+                <h3>Assignees</h3>
+                <ul>${patent.assignees?.map(a => `<li>${a}</li>`).join('') || '<li>N/A</li>'}</ul>
+                <h3>Abstract</h3>
+                <p>${highlightKeywords(patent.abstract, state.query)}</p>
+                <h3>Claims</h3>
+                <p>${highlightKeywords(patent.claims, state.query)}</p>
+                <h3>Description (Excerpt)</h3>
+                <p>${highlightKeywords(patent.description?.substring(0, 2000), state.query)}...</p>
+            `;
+            dom.searchView.classList.add('hidden');
+            dom.detailView.classList.remove('hidden');
+            dom.chatbotContainer.classList.remove('hidden');
+        },
+        chatMessage: (text, sender) => {
+            const messageDiv = document.createElement('div');
+            messageDiv.className = `message ${sender}`;
+            messageDiv.innerText = text; // Use innerText to correctly render newlines from the bot
+            dom.chatMessages.appendChild(messageDiv);
+            dom.chatMessages.scrollTop = dom.chatMessages.scrollHeight;
+        }
+    };
+
+    // --- Event Handlers & Control Flow ---
+    const handleSearch = async () => {
+        if (!state.query) return;
+        showLoader(true);
+        hideMessage();
+        dom.tableBody.innerHTML = '';
+        dom.paginationContainer.innerHTML = '';
+        dom.resultsInfo.innerHTML = '';
+        try {
+            const data = await api.search();
+            state.totalPages = data.total_pages;
+            render.table(data.patents);
+            render.pagination(data);
+        } catch (error) {
+            console.error('Search failed:', error);
+            showMessage(`Search Error: ${error.message}`);
+        } finally {
+            showLoader(false);
+        }
+    };
+    
+    const handleSendMessage = async () => {
+        const question = dom.chatInput.value.trim();
+        const patentId = dom.patentDetailsContainer.dataset.pubNo;
+        if (!question || !patentId) return;
+
+        render.chatMessage(question, 'user');
+        dom.chatInput.value = '';
+        render.chatMessage('Thinking...', 'bot bot-loading');
+
+        try {
+            const data = await api.chat(question, patentId);
+            document.querySelector('.bot-loading')?.remove();
+            render.chatMessage(data.answer, 'bot');
+        } catch (error) {
+            console.error('Chatbot fetch error:', error);
+            document.querySelector('.bot-loading')?.remove();
+            render.chatMessage(`Sorry, I ran into an error: ${error.message}`, 'bot');
+        }
+    };
+    
+    const clearChat = () => {
+        dom.chatMessages.innerHTML = `<div class="message bot">Hello! Ask me a question about the patent you are viewing.</div>`;
+    };
+
+    // --- Event Listener Setup ---
+    dom.searchForm.addEventListener('submit', (e) => {
         e.preventDefault();
-        const newQuery = searchInput.value.trim();
+        const newQuery = dom.searchInput.value.trim();
         if (newQuery) {
             state.query = newQuery;
             state.page = 1;
-            fetchAndRenderResults();
+            handleSearch();
         }
     });
 
-    sortSelect.addEventListener('change', () => {
-        state.sort = sortSelect.value;
-        state.page = 1;
-        fetchAndRenderResults();
+    [dom.sortSelect, dom.limitSelect].forEach(el => {
+        el.addEventListener('change', () => {
+            state.sort = dom.sortSelect.value;
+            state.limit = parseInt(dom.limitSelect.value, 10);
+            state.page = 1;
+            handleSearch();
+        });
     });
 
-    limitSelect.addEventListener('change', () => {
-        state.limit = parseInt(limitSelect.value, 10);
-        state.page = 1;
-        fetchAndRenderResults();
+    dom.paginationContainer.addEventListener('click', (e) => {
+        if (e.target.id === 'prev-page') state.page--;
+        if (e.target.id === 'next-page') state.page++;
+        handleSearch();
     });
 
-    tableBody.addEventListener('click', async (e) => {
+    dom.tableBody.addEventListener('click', async (e) => {
         const row = e.target.closest('tr');
         if (!row || !row.dataset.pubNo) return;
-        
-        const pubNo = row.dataset.pubNo;
         showLoader(true);
         try {
-            const response = await fetch(`${API_BASE_URL}/patent/${pubNo}`);
-            const data = await response.json();
-            displayPatentDetail(data);
+            const patent = await api.getPatentDetails(row.dataset.pubNo);
+            render.patentDetail(patent);
         } catch (error) {
-            console.error('Error fetching detail:', error);
-            alert('Could not fetch patent details.');
+            showMessage(`Could not fetch patent details: ${error.message}`);
         } finally {
             showLoader(false);
         }
     });
 
-    backButton.addEventListener('click', () => {
-        detailView.classList.add('hidden');
-        searchView.classList.remove('hidden');
-
-        // --- CHANGE 2: HIDE THE CHATBOT ---
-        // When returning to the search view, hide the chatbot again.
-        chatbotContainer.classList.add('hidden');
+    dom.backButton.addEventListener('click', () => {
+        dom.detailView.classList.add('hidden');
+        dom.searchView.classList.remove('hidden');
+        dom.chatbotContainer.classList.add('hidden');
+        clearChat(); // Clear chat history when going back
     });
-
-    // Chatbot Event Listeners
-    chatSend.addEventListener('click', handleSendMessage);
-    chatInput.addEventListener('keypress', (e) => {
-        if (e.key === 'Enter') {
-            handleSendMessage();
-        }
-    });
-
-    chatbotToggle.addEventListener('click', () => {
-        const isHidden = chatbotBody.style.display === 'none';
-        chatbotBody.style.display = isHidden ? 'flex' : 'none';
-        chatbotToggle.textContent = isHidden ? '-' : '+';
+    
+    dom.chatSend.addEventListener('click', handleSendMessage);
+    dom.chatInput.addEventListener('keypress', (e) => e.key === 'Enter' && handleSendMessage());
+    dom.chatbotToggle.addEventListener('click', () => {
+        const isHidden = dom.chatbotBody.style.display === 'none';
+        dom.chatbotBody.style.display = isHidden ? 'flex' : 'none';
+        dom.chatbotToggle.textContent = isHidden ? '-' : '+';
     });
 });
